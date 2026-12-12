@@ -3930,3 +3930,16 @@ a.btn { text-decoration: none; }
     border-radius: 3px;
     color: var(--bc-muted);
 }
+
+/* Owner/superadmin: reopen a match that was ended by mistake */
+.reopen-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin: -8px 0 20px;
+}
+.reopen-hint {
+    font-size: 0.8rem;
+    color: var(--bc-muted);
+}

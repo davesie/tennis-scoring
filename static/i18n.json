@@ -1114,5 +1114,25 @@
   "admin.close_failed": {
     "en": "Could not change the match day",
     "de": "Spieltag konnte nicht geändert werden"
+  },
+  "match.reopen": {
+    "en": "Reopen match",
+    "de": "Match wieder öffnen"
+  },
+  "match.reopen_hint": {
+    "en": "Ended by mistake? The score is kept and scoring continues.",
+    "de": "Aus Versehen beendet? Der Spielstand bleibt, es kann weitergezählt werden."
+  },
+  "match.reopen_confirm": {
+    "en": "Mark this match as not finished? The score is kept; play continues in the open set.",
+    "de": "Match als nicht beendet markieren? Der Spielstand bleibt erhalten, es geht im offenen Satz weiter."
+  },
+  "match.reopen_failed": {
+    "en": "Could not reopen the match",
+    "de": "Match konnte nicht wieder geöffnet werden"
+  },
+  "match.serve_question_next": {
+    "en": "Who serves next?",
+    "de": "Wer schlägt als Nächstes auf?"
   }
 }

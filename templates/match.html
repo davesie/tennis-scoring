@@ -104,6 +104,13 @@
                 <span id="winner-name"></span> {{ t('match.wins') }}
             </div>
         </div>
+        {% if can_reopen %}
+        <!-- Owner/superadmin: undo a mistaken "finished" (score is kept) -->
+        <div class="reopen-row" id="reopen-row" style="display: none;">
+            <button class="btn btn-secondary" data-action="reopenMatch">{{ t('match.reopen') }}</button>
+            <span class="reopen-hint">{{ t('match.reopen_hint') }}</span>
+        </div>
+        {% endif %}
 
         {% if is_scorer %}
         <!-- Serve Selection Overlay -->
@@ -355,6 +362,7 @@
             scoreGame: (el) => scoreGame(+el.dataset.team),
             undoPoint: () => undoPoint(),
             resetMatch: () => resetMatch(),
+            reopenMatch: (el) => reopenMatch(el),
             dismissTagSheet: () => dismissTagSheet(),
             toggleShareSection: () => toggleShareSection(),
             copyShareLink: (el) => copyShareLink(el),
@@ -552,6 +560,8 @@
                 const winnerName = document.getElementById('winner-name');
                 winnerName.textContent = getWinnerDisplayName(state.winner);
                 winnerBanner.style.display = 'flex';
+                const reopenRow = document.getElementById('reopen-row');
+                if (reopenRow) reopenRow.style.display = '';
 
                 // Disable score buttons
                 if (isScorer) {
@@ -564,6 +574,8 @@
                 statusEl.textContent = t('match.live');
                 statusEl.classList.remove('finished');
                 document.getElementById('winner-banner').style.display = 'none';
+                const reopenRow = document.getElementById('reopen-row');
+                if (reopenRow) reopenRow.style.display = 'none';
 
                 if (isScorer) {
                     document.getElementById('score-a').disabled = false;
@@ -673,7 +685,11 @@
 
             // Show overlay only when initial_server_set is strictly false (new matches)
             // Missing key (old matches) → don't show overlay
-            if (state.initial_server_set === false) {
+            if (state.initial_server_set === false && state.winner === null) {
+                // Mid-match (reopened after a hand-entered result): ask who serves next
+                const played = (state.games || []).some(g => g[0] || g[1]);
+                const q = overlay.querySelector('h3');
+                if (q) q.textContent = played ? t('match.serve_question_next') : t('match.serve_question');
                 overlay.style.display = 'flex';
                 controls.style.display = 'none';
             } else {
@@ -903,6 +919,27 @@
                 showToast(error.message || 'Failed to undo. Please try again.', 'error');
                 vibrate([50, 50, 50]);
             }
+        }
+
+        // Owner/superadmin: mark a finished match as not finished again
+        async function reopenMatch(btn) {
+            if (!confirm(t('match.reopen_confirm'))) return;
+            btn.disabled = true;
+            try {
+                const res = await fetch(`/api/admin/matches/${matchId}/reopen`, {
+                    method: 'POST',
+                    headers: getAuthHeaders()
+                });
+                if (res.ok) {
+                    window.location.reload();
+                    return;
+                }
+                const data = await res.json().catch(() => ({}));
+                showToast(data.detail || t('match.reopen_failed'), 'error');
+            } catch (error) {
+                showToast(error.message || t('match.reopen_failed'), 'error');
+            }
+            btn.disabled = false;
         }
 
         async function resetMatch() {

@@ -266,6 +266,87 @@ def score_game(state: Dict[str, Any], team: int, super_tiebreak_final: bool = Tr
     return new_state
 
 
+def _set_decided(games: list) -> bool:
+    """A regular set is over at 6+ games with a 2-game lead, or 7-6."""
+    a, b = games
+    return (max(a, b) >= 6 and abs(a - b) >= 2) or sorted([a, b]) == [6, 7]
+
+
+def reopen_state(state: Dict[str, Any], super_tiebreak_final: bool = True) -> Dict[str, Any]:
+    """Turn a finished match back into a playable one, keeping the score.
+
+    Used when a match was ended by mistake (e.g. a final result entered at
+    6:3 5:3). Completed sets stay completed; play resumes in the first set that
+    isn't decided yet. If every played set is decided (a regularly finished
+    match), the last set is reopened so the score can still be corrected.
+    Current-game points restart at 0 (they aren't stored once a match ends).
+    """
+    new_state = {**create_initial_state(), **copy.deepcopy(state)}
+    games = [list(g) for g in (new_state.get("games") or [[0, 0]] * 3)]
+    games += [[0, 0]] * (3 - len(games))
+    tb_scores = [list(t) for t in (new_state.get("tiebreak_scores") or [[0, 0]] * 3)]
+    tb_scores += [[0, 0]] * (3 - len(tb_scores))
+    stb = list(new_state.get("super_tiebreak_score") or [0, 0])
+
+    def decided(i):
+        if i == 2 and super_tiebreak_final:
+            return max(stb) >= 10 and abs(stb[0] - stb[1]) >= 2
+        return _set_decided(games[i])
+
+    def set_winner(i):
+        pair = stb if (i == 2 and super_tiebreak_final) else games[i]
+        return 0 if pair[0] > pair[1] else 1
+
+    # Walk the sets in order: count decided ones until the first open set
+    sets = [0, 0]
+    current = None
+    last_decided = None
+    for i in range(3):
+        if max(sets) >= 2:
+            break
+        if decided(i):
+            sets[set_winner(i)] += 1
+            last_decided = i
+        else:
+            current = i
+            break
+
+    if current is None:
+        # Every played set is decided → reopen the last one
+        current = last_decided if last_decided is not None else 0
+        if last_decided is not None:
+            sets[set_winner(last_decided)] -= 1
+
+    new_state.update({
+        "games": games,
+        "sets": sets,
+        "current_set": current,
+        "winner": None,
+        "points": [0, 0],
+        "deuce_advantage": None,
+        "is_tiebreak": False,
+        "is_super_tiebreak": False,
+        "tiebreak_points": [0, 0],
+        "tiebreak_scores": tb_scores,
+    })
+
+    if current == 2 and super_tiebreak_final:
+        # Match tiebreak: continue from its last score
+        new_state["is_super_tiebreak"] = True
+        new_state["tiebreak_points"] = stb
+        new_state["super_tiebreak_score"] = [0, 0]
+    elif sorted(games[current]) == [6, 7]:
+        # Reopened 7-6 set → back into its tiebreak at the last tiebreak score
+        games[current] = [6, 6]
+        new_state["is_tiebreak"] = True
+        new_state["tiebreak_points"] = tb_scores[current] if any(tb_scores[current]) else [0, 0]
+        tb_scores[current] = [0, 0]
+    elif games[current] == [6, 6]:
+        new_state["is_tiebreak"] = True
+
+    return new_state
+
+
 def _empty_team_stats() -> Dict[str, int]:
     return {
         "points_won": 0,

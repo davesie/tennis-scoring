@@ -22,7 +22,7 @@ from .database import get_db, init_db, async_session_maker, ensure_superadmin
 from .seed import seed_demo_data
 from .models import Match, MatchDay, Club, Player, User, AdminSession
 from .schemas import MatchCreate, ScorePoint, MatchResponse, MatchDayCreate, ScoreGame, MatchPlayersUpdate, MatchScoreSet, DoublesCreate, SetInitialServer, FixtureImport, MatchDaySetup, UserRegister, UserLogin, PointOutcome, AdminPasswordReset
-from .scoring import score_point, score_game, create_initial_state, get_score_summary
+from .scoring import score_point, score_game, create_initial_state, get_score_summary, reopen_state
 from .auth import (
     SESSION_COOKIE,
     require_superadmin,
@@ -813,6 +813,8 @@ async def match_page(request: Request, match_id: str, db: AsyncSession = Depends
     )
     # A closed match day is read-only: no scoring controls for anyone
     is_scorer = (is_owner or is_token_scorer) and not md_closed
+    # Owner/superadmin may reopen a match that was ended by mistake
+    can_reopen = not md_closed and await _can_reopen_match(match, user, db)
 
     scorer_token = None
     if is_scorer:
@@ -833,6 +835,7 @@ async def match_page(request: Request, match_id: str, db: AsyncSession = Depends
         "request": request,
         "match": match.to_dict(include_stats=is_scorer),
         "is_scorer": is_scorer,
+        "can_reopen": can_reopen,
         "match_day_share_code": match_day_share_code,
         "scorer_token": scorer_token,
         "back_url": back_url,
@@ -998,7 +1001,8 @@ async def undo(match_id: str, request: Request, db: AsyncSession = Depends(get_d
     match.score_state = previous_state
     match.history = history
     match.updated_at = datetime.utcnow()
-    match.finished_at = None  # Clear finished status on undo
+    # Undo usually leaves the match open; undoing a "reopen" brings back a finished one
+    match.finished_at = datetime.utcnow() if previous_state.get("winner") is not None else None
 
     await db.commit()
     await db.refresh(match)
@@ -1028,6 +1032,48 @@ async def reset_match(match_id: str, request: Request, db: AsyncSession = Depend
     return {"success": True, "match": match.to_dict(include_stats=True)}
 
 
+async def _can_reopen_match(match, user, db) -> bool:
+    """Owner of the match's match day or superadmin (standalone: superadmin only)."""
+    if not user:
+        return False
+    if user.is_superadmin:
+        return True
+    if not match.match_day_id:
+        return False
+    md = (await db.execute(select(MatchDay).where(MatchDay.id == match.match_day_id))).scalar_one_or_none()
+    return md is not None and md.owner_id == user.id
+
+
+@app.post("/api/admin/matches/{match_id}/reopen")
+async def reopen_match(match_id: str, request: Request, db: AsyncSession = Depends(get_db)):
+    """Mark a finished match as not finished again (it was ended by mistake).
+
+    Keeps the score: decided sets stay, play resumes in the first open set
+    (see scoring.reopen_state). The finished state is pushed to the history,
+    so the scorer's Undo restores it. Owner/superadmin only.
+    """
+    match = (await db.execute(select(Match).where(Match.id == match_id))).scalar_one_or_none()
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    user = await get_current_user(request, db)
+    if not await _can_reopen_match(match, user, db):
+        raise HTTPException(status_code=403, detail="Access denied")
+    if match.match_day_id:
+        md_closed = (await db.execute(
+            select(MatchDay.closed_at).where(MatchDay.id == match.match_day_id)
+        )).scalar_one_or_none()
+        if md_closed is not None:
+            raise HTTPException(status_code=409, detail="Match day is closed")
+    if match.score_state.get("winner") is None:
+        raise HTTPException(status_code=400, detail="Match is not finished")
+
+    history = push_history(match)
+    new_state = reopen_state(match.score_state, match.super_tiebreak_final_set)
+    match.finished_at = None
+    await apply_new_state(match, new_state, history, db)
+    return {"success": True, "match": match.to_dict(include_stats=True)}
+
+
 @app.post("/api/matches/{match_id}/set-server")
 async def set_initial_server(match_id: str, data: SetInitialServer, request: Request, db: AsyncSession = Depends(get_db)):
     """Set who serves first. Only allowed before any games have been played."""
@@ -1037,8 +1083,10 @@ async def set_initial_server(match_id: str, data: SetInitialServer, request: Req
         raise HTTPException(status_code=400, detail="serving must be 0 or 1")
 
     state = match.score_state
-    # Only allowed while still in game 1 of set 1 with no winner
-    if state.get("games", [[0, 0]])[0] != [0, 0] or state.get("winner") is not None:
+    # Allowed in game 1 of set 1, or whenever the server is still unknown
+    # (e.g. a match reopened after its result was entered by hand)
+    server_unknown = state.get("initial_server_set") is False
+    if state.get("winner") is not None or (not server_unknown and state.get("games", [[0, 0]])[0] != [0, 0]):
         raise HTTPException(status_code=400, detail="Can only set server before first game is completed")
 
     new_state = {**state, "serving": data.serving, "initial_server_set": True}
@@ -1104,6 +1152,8 @@ async def set_match_score(match_id: str, data: MatchScoreSet, request: Request, 
     new_state["winner"] = data.winner
     new_state["points"] = [0, 0]
 
+    # Keep the previous state so Undo (or an admin reopen) can recover from a mistaken entry
+    match.history = push_history(match)
     match.score_state = new_state
     match.updated_at = datetime.utcnow()
     match.finished_at = datetime.utcnow()
